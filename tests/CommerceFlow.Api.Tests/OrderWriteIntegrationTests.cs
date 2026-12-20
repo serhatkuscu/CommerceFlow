@@ -64,6 +64,22 @@ internal static class WriteTestDb
         connection.Open();
         return (decimal)command.ExecuteScalar()!;
     }
+
+    public static int GetOutboxMessageCount(string connectionString)
+    {
+        using var connection = new SqlConnection(connectionString);
+        using var command = new SqlCommand("SELECT COUNT(*) FROM dbo.OutboxMessages", connection);
+        connection.Open();
+        return (int)command.ExecuteScalar()!;
+    }
+
+    public static string GetSoleOutboxMessageType(string connectionString)
+    {
+        using var connection = new SqlConnection(connectionString);
+        using var command = new SqlCommand("SELECT Type FROM dbo.OutboxMessages", connection);
+        connection.Open();
+        return (string)command.ExecuteScalar()!;
+    }
 }
 
 public class OrderWriteIntegrationTests : IClassFixture<OrderWriteDatabase>, IDisposable
@@ -112,6 +128,11 @@ public class OrderWriteIntegrationTests : IClassFixture<OrderWriteDatabase>, IDi
         Assert.Equal(stockBefore - 2, WriteTestDb.GetStockQuantity(database.ConnectionString, 1));
         Assert.Equal(1, WriteTestDb.GetOrderCount(database.ConnectionString));
         Assert.True(orderId > 0);
+
+        // M4 slice 1: the order and its outbox message are written in one transaction -- a
+        // successful order must leave exactly one OrderCreated row behind, not zero or several.
+        Assert.Equal(1, WriteTestDb.GetOutboxMessageCount(database.ConnectionString));
+        Assert.Equal("OrderCreated", WriteTestDb.GetSoleOutboxMessageType(database.ConnectionString));
     }
 
     [Fact]
@@ -199,6 +220,10 @@ public class OrderWriteIntegrationTests : IClassFixture<OrderWriteDatabase>, IDi
         // proves the stored procedure's transaction rolled back, not just that an error surfaced.
         Assert.Equal(stockBefore, WriteTestDb.GetStockQuantity(database.ConnectionString, 1));
         Assert.Equal(0, WriteTestDb.GetOrderCount(database.ConnectionString));
+
+        // M4 slice 1's actual point: the business-error rollback covers the ambient transaction
+        // OrderWriter opened, not just usp_CreateOrder's own inner one -- no outbox row either.
+        Assert.Equal(0, WriteTestDb.GetOutboxMessageCount(database.ConnectionString));
     }
 
     private static async Task AssertBadRequest(HttpResponseMessage response, string expectedDetail)

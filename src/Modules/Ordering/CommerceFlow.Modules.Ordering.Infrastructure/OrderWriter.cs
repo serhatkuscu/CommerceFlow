@@ -1,5 +1,6 @@
 using System.Data;
 using System.Diagnostics;
+using System.Text.Json;
 using CommerceFlow.Modules.Ordering.Application;
 using Microsoft.Data.SqlClient;
 
@@ -12,6 +13,12 @@ namespace CommerceFlow.Modules.Ordering.Infrastructure;
 // code is not. Deadlock retry (SqlException 1205) deliberately stays out of scope here -- that
 // policy lives in Legacy.DAL, off-limits to reference, and re-implementing it is a separate
 // concern this slice was not asked to take on.
+//
+// usp_CreateOrder has its own internal BEGIN/COMMIT TRANSACTION + SET XACT_ABORT ON. Running it
+// inside an ambient transaction opened here is safe in SQL Server: the procedure's own COMMIT
+// only decrements @@TRANCOUNT, the real commit is deferred until this outer transaction commits.
+// That is what lets the OutboxMessages insert below share one atomic unit with the order itself,
+// without ever modifying usp_CreateOrder (off-limits) to know the outbox exists.
 public sealed class OrderWriter(string connectionString) : IOrderWriter
 {
     public async Task<CreateOrderResult> CreateAsync(CreateOrderRequest request, CancellationToken ct)
@@ -25,7 +32,10 @@ public sealed class OrderWriter(string connectionString) : IOrderWriter
         }
 
         await using var connection = new SqlConnection(connectionString);
-        using var command = new SqlCommand("dbo.usp_CreateOrder", connection)
+        await connection.OpenAsync(ct);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+
+        using var command = new SqlCommand("dbo.usp_CreateOrder", connection, transaction)
         {
             CommandType = CommandType.StoredProcedure
         };
@@ -40,17 +50,47 @@ public sealed class OrderWriter(string connectionString) : IOrderWriter
 
         try
         {
-            await connection.OpenAsync(ct);
             await command.ExecuteNonQueryAsync(ct);
-            return CreateOrderResult.Success((int)orderIdParameter.Value);
+            var orderId = (int)orderIdParameter.Value;
+
+            await InsertOutboxMessageAsync(connection, transaction, orderId, request, ct);
+
+            await transaction.CommitAsync(ct);
+            return CreateOrderResult.Success(orderId);
         }
         catch (SqlException ex) when (ex.Number is >= 51000 and <= 51004)
         {
+            await transaction.RollbackAsync(ct);
+
             // usp_CreateOrder already built the final, specific message (includes the relevant
             // product/customer id) -- relayed verbatim, never parsed or rewritten, exactly like
             // the legacy DAL does for the same error range.
             return CreateOrderResult.Failure(MapError(ex.Number), ex.Message);
         }
+    }
+
+    // Written in the same ambient transaction as usp_CreateOrder above: either both the order and
+    // this outbox row exist, or neither does. Payload stays to only what this method actually
+    // has in hand (no fabricated TotalAmount -- usp_CreateOrder computes it in SQL and never
+    // returns it here); a consumer needing more detail can always re-read the order itself by id.
+    private static async Task InsertOutboxMessageAsync(
+        SqlConnection connection, SqlTransaction transaction, int orderId, CreateOrderRequest request, CancellationToken ct)
+    {
+        var payload = JsonSerializer.Serialize(new
+        {
+            OrderId = orderId,
+            request.CustomerId,
+            Items = (request.Items ?? []).Select(line => new { line.ProductId, line.Quantity }),
+        });
+
+        using var outboxCommand = new SqlCommand(
+            "INSERT INTO dbo.OutboxMessages (MessageId, Type, Payload) VALUES (@MessageId, @Type, @Payload)",
+            connection, transaction);
+        outboxCommand.Parameters.Add("@MessageId", SqlDbType.UniqueIdentifier).Value = Guid.NewGuid();
+        outboxCommand.Parameters.Add("@Type", SqlDbType.NVarChar, 200).Value = "OrderCreated";
+        outboxCommand.Parameters.Add("@Payload", SqlDbType.NVarChar, -1).Value = payload;
+
+        await outboxCommand.ExecuteNonQueryAsync(ct);
     }
 
     private static OrderCreationError MapError(int sqlErrorNumber) => sqlErrorNumber switch
