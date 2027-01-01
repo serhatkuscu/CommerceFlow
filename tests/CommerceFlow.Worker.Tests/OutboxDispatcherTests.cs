@@ -1,45 +1,32 @@
 using System.Collections.Concurrent;
-using CommerceFlow.Database.Migrations;
 using CommerceFlow.Modules.Ordering.Application;
 using CommerceFlow.Modules.Ordering.Infrastructure;
 using Hangfire;
-using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
-using Testcontainers.MsSql;
 
 namespace CommerceFlow.Worker.Tests;
 
-public sealed class OutboxDatabase : IAsyncLifetime
-{
-    private readonly MsSqlContainer container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest").Build();
-    public string ConnectionString => container.GetConnectionString();
-
-    public async Task InitializeAsync()
-    {
-        await container.StartAsync();
-        if (!MigrationRunner.Migrate(ConnectionString))
-            throw new InvalidOperationException("Migration failed.");
-    }
-
-    public async Task DisposeAsync() => await container.DisposeAsync();
-}
-
+// Hangfire keeps its storage in a static field (JobStorage.Current), so two test classes that build a
+// worker in this process must not run at the same time: one would use the other's database.
+[Collection("Hangfire")]
 public class OutboxDispatcherTests : IClassFixture<OutboxDatabase>
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+    private readonly OutboxDatabase database;
     private readonly string connectionString;
 
     public OutboxDispatcherTests(OutboxDatabase database)
     {
+        this.database = database;
         connectionString = database.ConnectionString;
-        Execute("TRUNCATE TABLE dbo.OutboxMessages");
+        database.Clear();
     }
 
     [Fact]
     public async Task PendingMessages_AreDeliveredOldestFirst_AndOnlyOnce()
     {
-        var newer = Insert(ageInMinutes: 1);
-        var older = Insert(ageInMinutes: 2);
+        var newer = database.Insert(ageInMinutes: 1);
+        var older = database.Insert(ageInMinutes: 2);
         var handler = new RecordingHandler();
         var dispatcher = new OutboxDispatcher(connectionString, handler);
 
@@ -48,15 +35,15 @@ public class OutboxDispatcherTests : IClassFixture<OutboxDatabase>
 
         Assert.Equal([older, newer], handler.Received.Select(m => m.MessageId));
         Assert.All(handler.Received, m => Assert.Equal(("OrderCreated", "{}"), (m.Type, m.Payload)));
-        Assert.True(Read(older).Processed);
-        Assert.True(Read(newer).Processed);
+        Assert.True(database.Read(older).Processed);
+        Assert.True(database.Read(newer).Processed);
     }
 
     [Fact]
     public async Task FailingMessage_DoesNotBlockTheOnesBehindIt()
     {
-        var bad = Insert(ageInMinutes: 2);
-        var good = Insert(ageInMinutes: 1);
+        var bad = database.Insert(ageInMinutes: 2);
+        var good = database.Insert(ageInMinutes: 1);
         var handler = new RecordingHandler(m => m.MessageId == bad
             ? throw new InvalidOperationException("boom " + new string('x', 5000))
             : Task.CompletedTask);
@@ -64,8 +51,8 @@ public class OutboxDispatcherTests : IClassFixture<OutboxDatabase>
         var result = await new OutboxDispatcher(connectionString, handler).DispatchPendingAsync(default);
 
         Assert.Equal(new OutboxDispatchResult(1, 1), result);
-        Assert.True(Read(good).Processed);
-        var row = Read(bad);
+        Assert.True(database.Read(good).Processed);
+        var row = database.Read(bad);
         Assert.False(row.Processed);
         Assert.Equal(1, row.FailedAttempts);
         Assert.StartsWith("InvalidOperationException: boom", row.LastError);
@@ -74,7 +61,7 @@ public class OutboxDispatcherTests : IClassFixture<OutboxDatabase>
     [Fact]
     public async Task FailingMessage_IsLeftAloneAfterMaxAttempts_ButNotDeleted()
     {
-        var bad = Insert();
+        var bad = database.Insert();
         var handler = new RecordingHandler(_ => throw new InvalidOperationException("boom"));
         var dispatcher = new OutboxDispatcher(connectionString, handler);
 
@@ -82,14 +69,14 @@ public class OutboxDispatcherTests : IClassFixture<OutboxDatabase>
             await dispatcher.DispatchPendingAsync(default);
 
         Assert.Equal(OutboxDispatcher.MaxFailedAttempts, handler.Received.Count);
-        Assert.Equal((false, OutboxDispatcher.MaxFailedAttempts), (Read(bad).Processed, Read(bad).FailedAttempts));
+        Assert.Equal((false, OutboxDispatcher.MaxFailedAttempts), (database.Read(bad).Processed, database.Read(bad).FailedAttempts));
     }
 
     [Fact]
     public async Task SecondDispatcher_SkipsTheMessageTheFirstOneIsHandling()
     {
-        var first = Insert(ageInMinutes: 2);
-        var second = Insert(ageInMinutes: 1);
+        var first = database.Insert(ageInMinutes: 2);
+        var second = database.Insert(ageInMinutes: 1);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var slow = new RecordingHandler(_ => { started.TrySetResult(); return release.Task; });
@@ -110,14 +97,14 @@ public class OutboxDispatcherTests : IClassFixture<OutboxDatabase>
 
         Assert.Equal([second], fast.Received.Select(m => m.MessageId));
         Assert.Equal([first], slow.Received.Select(m => m.MessageId));
-        Assert.True(Read(first).Processed);
-        Assert.True(Read(second).Processed);
+        Assert.True(database.Read(first).Processed);
+        Assert.True(database.Read(second).Processed);
     }
 
     [Fact]
     public async Task Shutdown_LeavesTheMessagePending_WithoutCountingAFailure()
     {
-        var id = Insert();
+        var id = database.Insert();
         using var shutdown = new CancellationTokenSource();
         var handler = new RecordingHandler(_ =>
         {
@@ -128,14 +115,14 @@ public class OutboxDispatcherTests : IClassFixture<OutboxDatabase>
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => new OutboxDispatcher(connectionString, handler).DispatchPendingAsync(shutdown.Token));
 
-        Assert.Equal((false, 0), (Read(id).Processed, Read(id).FailedAttempts));
+        Assert.Equal((false, 0), (database.Read(id).Processed, database.Read(id).FailedAttempts));
     }
 
     // The real worker: dependency injection, Hangfire storage and server, the registered job.
     [Fact]
     public async Task Worker_ProcessesMessagesThroughHangfire()
     {
-        var id = Insert();
+        var id = database.Insert(payload: """{"OrderId":7}""");
         using var host = WorkerHost.Create([$"--COMMERCEFLOW_DB_CONNECTION={connectionString}"]);
         await host.StartAsync();
         try
@@ -143,7 +130,7 @@ public class OutboxDispatcherTests : IClassFixture<OutboxDatabase>
             host.Services.GetRequiredService<IRecurringJobManager>().Trigger(OutboxDispatchJob.Id);
 
             var deadline = DateTime.UtcNow + Timeout;
-            while (!Read(id).Processed && DateTime.UtcNow < deadline)
+            while (!database.Read(id).Processed && DateTime.UtcNow < deadline)
                 await Task.Delay(200);
         }
         finally
@@ -151,37 +138,8 @@ public class OutboxDispatcherTests : IClassFixture<OutboxDatabase>
             await host.StopAsync();
         }
 
-        Assert.True(Read(id).Processed);
-    }
-
-    private Guid Insert(int ageInMinutes = 0)
-    {
-        var id = Guid.NewGuid();
-        Execute($"""
-            INSERT INTO dbo.OutboxMessages (MessageId, Type, Payload, OccurredAtUtc)
-            VALUES ('{id}', 'OrderCreated', '{"{}"}', DATEADD(MINUTE, -{ageInMinutes}, SYSUTCDATETIME()))
-            """);
-        return id;
-    }
-
-    private (bool Processed, int FailedAttempts, string? LastError) Read(Guid id)
-    {
-        using var connection = new SqlConnection(connectionString);
-        using var command = new SqlCommand(
-            "SELECT ProcessedAtUtc, FailedAttempts, LastError FROM dbo.OutboxMessages WHERE MessageId = @Id", connection);
-        command.Parameters.AddWithValue("@Id", id);
-        connection.Open();
-        using var reader = command.ExecuteReader();
-        Assert.True(reader.Read());
-        return (!reader.IsDBNull(0), reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetString(2));
-    }
-
-    private void Execute(string sql)
-    {
-        using var connection = new SqlConnection(connectionString);
-        using var command = new SqlCommand(sql, connection);
-        connection.Open();
-        command.ExecuteNonQuery();
+        Assert.True(database.Read(id).Processed);
+        Assert.Equal(1, database.CountExportRequests(orderId: 7));
     }
 
     private sealed class RecordingHandler(Func<OutboxMessage, Task>? behavior = null) : IOutboxMessageHandler

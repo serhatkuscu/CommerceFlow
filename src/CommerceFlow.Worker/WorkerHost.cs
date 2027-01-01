@@ -22,7 +22,7 @@ public static class WorkerHost
             .Enrich.FromLogContext()
             .WriteTo.Console());
 
-        builder.Services.AddSingleton<IOutboxMessageHandler, LoggingOutboxMessageHandler>();
+        builder.Services.AddSingleton<IOutboxMessageHandler>(new ErpExportRequestHandler(connectionString));
         builder.Services.AddTransient(services =>
             new OutboxDispatcher(connectionString, services.GetRequiredService<IOutboxMessageHandler>()));
         builder.Services.AddTransient<OutboxDispatchJob>();

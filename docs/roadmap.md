@@ -18,7 +18,7 @@ Shipment). Each milestone below is an epic worked through as a backlog, not a ca
 | M1 | Target skeleton | Prove Clean Architecture boundaries with code and enforced tests, not just words | `Domain`/`Application`/`Infrastructure`/`Api` projects, architecture tests, Serilog structured logging, correlation ID, central exception handling | ✅ |
 | M2 | Extract Ordering | Real strangler-fig extraction, not a rewrite | Order aggregate + state machine, CQRS/MediatR, legacy route strangled behind the new implementation | ✅ |
 | M3 | Extract Inventory/Stock | A genuine cross-module consistency boundary | Stock aggregate, reservation invariant; stock reservation stays synchronous at checkout, the outbox publishes the *result* after, never initiates it | ✅ |
-| M4 | Outbox + Hangfire | At-least-once delivery proven, not assumed | End-to-end outbox dispatch, idempotent consumers, a dispatcher-kill resilience test | 🚧 |
+| M4 | Outbox + Hangfire | At-least-once delivery proven, not assumed | End-to-end outbox dispatch, idempotent consumers, a dispatcher-kill resilience test | ✅ |
 | M5 | ERP integration + resilience | The reliability story a real ERP boundary actually needs | Anti-corruption layer, a deliberately flaky FakeErp, Polly retry/circuit breaker, reconciliation job | ⬜ |
 | M6 | Fulfillment/Warehouse | Workflow complexity beyond a single aggregate | Routing, partial shipments | ⬜ |
 | M7 | Search | Eventual consistency, made visible instead of assumed | Elasticsearch read model fed by the same event stream | ⬜ |
@@ -197,21 +197,33 @@ The legacy M0 projects remain untouched. The real cross-module write path — th
 "a genuine cross-module consistency boundary" — remains open and is explicitly not claimed as
 solved by this milestone.
 
-## M4 — in progress
+## M4 — completed
 
-**Done: the write side.** `OrderWriter` runs `usp_CreateOrder` and inserts an `OrderCreated` row into
+**The write side.** `OrderWriter` runs `usp_CreateOrder` and inserts an `OrderCreated` row into
 `dbo.OutboxMessages` in one transaction. `CreateOrder_OutboxInsertFails_RollsBackOrderAndStock`
 rejects only the outbox row and checks that the order and the stock change are rolled back.
 
-**Done: the dispatcher.** `CommerceFlow.Worker` is a separate process that runs `OutboxDispatcher`
+**The dispatcher.** `CommerceFlow.Worker` is a separate process that runs `OutboxDispatcher`
 every minute through Hangfire, oldest message first, up to 100 per run. Each message has its own
 transaction and row lock, so two dispatchers never handle the same message at the same time. A failed
 message does not block the others; after 5 failures it is left in the table with `LastError` for
 someone to look at. Hangfire stays in the worker: the Ordering module does not reference it, and an
 architecture test checks that.
 
-**Not done yet:** an idempotent consumer, and the test that kills the dispatcher midway. Until then
-the worker's handler only logs each message. Delivery is at-least-once: a crash after the handler
-finishes but before the message is marked means it is delivered again. Retries have no increasing
-delay, so a message that keeps failing is given up on after about 5 minutes. Orders created through
-the legacy API do not write outbox messages.
+**The consumer.** `ErpExportRequestHandler` adds the order to `dbo.ErpExportRequests`, the list M5 will
+send from. Delivery is at-least-once, so the same message can arrive twice; `OrderId` is the table's
+primary key, so the repeat changes nothing.
+
+**The crash test.** `WorkerCrashTests` starts the real worker process, lets the consumer finish, blocks
+the update that marks the message, and kills the process. After a restart the message is delivered
+again and the order is still listed once.
+
+**Deliberately left out, not gaps:**
+- **No separate table of processed message IDs.** The list itself already answers "was this done
+  before?". A separate table is needed once a consumer does something a key cannot protect, such as
+  subtracting stock.
+- **Nothing is sent to the ERP.** `Orders.IsExportedToErp` is still set only by the legacy export job,
+  which does not know about the new list. M5 has to decide which of the two sends an order.
+
+**Known limits:** retries have no increasing delay, so a message that keeps failing is given up on after
+about 5 minutes. Orders created through the legacy API do not write outbox messages.

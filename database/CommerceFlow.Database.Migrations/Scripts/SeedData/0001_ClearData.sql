@@ -23,6 +23,7 @@ BEGIN TRY
     TRUNCATE TABLE dbo.Products;
     TRUNCATE TABLE dbo.Customers;
     TRUNCATE TABLE dbo.OutboxMessages;
+    TRUNCATE TABLE dbo.ErpExportRequests;
 
     ALTER TABLE dbo.Orders
         ADD CONSTRAINT FK_Orders_Customers FOREIGN KEY (CustomerId) REFERENCES dbo.Customers(CustomerId);

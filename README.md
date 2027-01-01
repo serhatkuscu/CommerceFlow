@@ -22,7 +22,9 @@ It is a learning project: the legacy flaws are planted on purpose, and the ERP i
   stored procedure in tests. It is not connected to order creation yet.
 - **Never lose the "order created" message.** The order and its outbox message are saved in one
   transaction. A test makes the message insert fail and checks that the order and stock change are
-  rolled back too. A separate worker then picks the messages up, and keeps a failed one for a retry.
+  rolled back too. A separate worker then delivers the messages.
+- **Survive a crash without doing the work twice.** A test kills the real worker halfway through a
+  message, restarts it, and checks that the message is delivered again but the order is listed once.
 - **Enforce the architecture with tests.** A forbidden dependency between layers fails the build's
   test run.
 
@@ -52,6 +54,7 @@ flowchart LR
         Proc["usp_CreateOrder"]
         Tables[("Orders, Products")]
         Outbox[("OutboxMessages")]
+        Requests[("ErpExportRequests")]
         Proc --> Tables
     end
 
@@ -60,6 +63,7 @@ flowchart LR
     Ordering -->|same transaction| Proc
     Ordering -->|same transaction| Outbox
     Ordering -.->|dispatches pending messages| Outbox
+    Ordering -->|lists the order once| Requests
     Layers --> Proc
     Job --> Tables
     Job --> Erp["FakeErp"]
@@ -77,7 +81,7 @@ Each module is split into `Domain`, `Application` and `Infrastructure`. `Domain`
 | M1 | New API skeleton: logging, correlation IDs, error handling, architecture tests | Done |
 | M2 | Ordering: read and create orders through the new API | Done |
 | M3 | Inventory: stock rules in C#, checked against the stored procedure | Done, not wired into order creation |
-| M4 | Outbox: reliable "order created" messages | **In progress.** Messages are saved and dispatched; the receiver is a placeholder that only logs them |
+| M4 | Outbox: reliable "order created" messages | Done. Orders are listed for the ERP; sending them is M5 |
 | M5–M9 | ERP resilience, warehouse routing, search, observability, extracting a service | Planned |
 
 The [roadmap](docs/roadmap.md) records what each milestone delivered and what was left out, and why.
@@ -131,7 +135,8 @@ You get `201 Created` with the new order's ID, and a row appears in `dbo.OutboxM
 dotnet run --project src/CommerceFlow.Worker
 ```
 
-Within about a minute it logs the message and fills in its `ProcessedAtUtc`.
+Within about a minute the message gets a `ProcessedAtUtc` and the order appears in
+`dbo.ErpExportRequests`, the list of orders to send to the ERP. Nothing is sent yet.
 
 **Clean up** with `docker rm -f commerceflow-sql`. This also deletes the database.
 
@@ -192,6 +197,7 @@ Good places to start reading:
 
 - [`OrderWriter.cs`](src/Modules/Ordering/CommerceFlow.Modules.Ordering.Infrastructure/OrderWriter.cs): order and outbox message in one transaction
 - [`OutboxDispatcher.cs`](src/Modules/Ordering/CommerceFlow.Modules.Ordering.Infrastructure/OutboxDispatcher.cs): delivering those messages, one lock and one transaction each
+- [`WorkerCrashTests.cs`](tests/CommerceFlow.Worker.Tests/WorkerCrashTests.cs): killing the worker at the worst moment
 - [`OrderWriteIntegrationTests.cs`](tests/CommerceFlow.Api.Tests/OrderWriteIntegrationTests.cs): what happens when the outbox insert fails
 - [`ReservationPlannerShadowTests.cs`](tests/CommerceFlow.Modules.Inventory.Infrastructure.Tests/ReservationPlannerShadowTests.cs): new logic checked against the old
 - [Legacy technical debt](docs/legacy-technical-debt.md): what is wrong with the old system, on purpose
