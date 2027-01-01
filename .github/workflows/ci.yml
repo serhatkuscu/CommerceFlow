@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet build CommerceFlow.sln --configuration Release
+      # Testcontainers starts its own SQL Server containers; Docker is preinstalled on the runner.
+      - run: dotnet test CommerceFlow.sln --configuration Release --no-build

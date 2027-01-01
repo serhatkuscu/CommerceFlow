@@ -1,201 +1,190 @@
 # CommerceFlow
 
-Order Management & Fulfillment backend, built as a portfolio project for Senior Backend .NET
-interview preparation. It simulates a real legacy .NET Framework → Modular Monolith migration:
-DDD, Clean Architecture, CQRS, event-driven integration, ERP resilience, and eventual
-microservice extraction — starting from a deliberately realistic legacy baseline, not a clean
-slate.
+[![CI](https://github.com/serhatkuscu/CommerceFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/serhatkuscu/CommerceFlow/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Domain scope: **Order → Stock Reservation → Warehouse Routing → ERP Export → Shipment.**
+**How do you modernize an old order system without breaking it?**
 
-## Current milestone: M3 complete — Inventory domain extracted and verified, not yet production-wired
+CommerceFlow is a hands-on answer in .NET. It starts with a deliberately old-fashioned
+order-management system, where the business rules live in a stored procedure, and moves it to a
+modular, tested architecture one small step at a time. The old system stays in the repository and
+keeps working, so you can compare before and after.
 
-Everything under `database/` and `legacy/` is a **deliberately simple, legacy-style 3-tier
-implementation** of order creation and ERP export — anemic models, raw ADO.NET, business
-invariants living in a stored procedure, HTTP 200 for business failures. This is not the target
-architecture; it exists to be migrated *from* (strangler-fig pattern), not extended in place. It
-is intentionally still not modified: M2 extracts a working replacement that calls the same
-stored procedures, it does not edit legacy to redirect to it. See
-[`docs/legacy-technical-debt.md`](docs/legacy-technical-debt.md) for what's intentional.
+It is a learning project: the legacy flaws are planted on purpose, and the ERP is a fake.
 
-`src/` is the target architecture: `CommerceFlow.Api` plus an `Ordering` module
-(`Domain`/`Application`/`Infrastructure`), a deterministically-enforced dependency graph, Serilog
-structured logging, correlation ID propagation, and central exception handling (M1) — with a
-real `Order` aggregate and a working `GET`/`POST /api/orders` pair backed by the same
-`usp_GetOrderById`/`usp_CreateOrder` legacy already uses (M2). An `Inventory` module now exists
-alongside it with its own `Stock` aggregate, proven behaviorally equivalent to
-`usp_CreateOrder`'s stock-decrement logic via shadow-mode tests — but not yet wired into the
-production create-order flow; `usp_CreateOrder`'s own transaction remains the real authority over
-stock today (M3). See [`docs/roadmap.md`](docs/roadmap.md) for the full M0–M3 breakdown and what's
-deliberately deferred to later milestones.
+## What it demonstrates
 
-## Project structure
+- **Pin down the old behavior first.** Characterization tests record what the legacy system really
+  does, including its known quirks, before anything is replaced.
+- **Replace it gradually (strangler fig).** A new API runs alongside the legacy one against the same
+  database and stored procedures. Legacy application code is not rewritten.
+- **Prove new logic before trusting it.** The C# stock-reservation logic is compared with the real
+  stored procedure in tests. It is not connected to order creation yet.
+- **Never lose the "order created" message.** The order and its outbox message are saved in one
+  transaction. A test makes the message insert fail and checks that the order and stock change are
+  rolled back too.
+- **Enforce the architecture with tests.** A forbidden dependency between layers fails the build's
+  test run.
 
-| Project | Layer | Responsibility |
+## Architecture
+
+```mermaid
+flowchart LR
+    Client([Client])
+
+    subgraph New["New: src/"]
+        Api["CommerceFlow.Api"]
+        Ordering["Ordering module"]
+        Inventory["Inventory module<br/>(verified in tests, not wired in)"]
+        Api --> Ordering
+    end
+
+    subgraph Old["Legacy: legacy/"]
+        Web["Legacy.Web"]
+        Layers["BLL and DAL"]
+        Job["ErpExportJob"]
+        Web --> Layers
+    end
+
+    subgraph Db["SQL Server"]
+        Proc["usp_CreateOrder"]
+        Tables[("Orders, Products")]
+        Outbox[("OutboxMessages")]
+        Proc --> Tables
+    end
+
+    Client --> Api
+    Client --> Web
+    Ordering -->|same transaction| Proc
+    Ordering -->|same transaction| Outbox
+    Layers --> Proc
+    Job --> Tables
+    Job --> Erp["FakeErp"]
+    Inventory -.->|reads stock| Tables
+```
+
+Each module is split into `Domain`, `Application` and `Infrastructure`. `Domain` depends on nothing;
+`Infrastructure` holds the SQL code.
+
+## Status
+
+| Milestone | What it covers | Status |
 |---|---|---|
-| `database/CommerceFlow.Database.Migrations` | — | DbUp migration runner: `migrate`, `reset-data`, `list-scripts` |
-| `legacy/CommerceFlow.Legacy.Models` | Models | Anemic POCOs shared by DAL/BLL/Web |
-| `legacy/CommerceFlow.Legacy.DAL` | Data access | Raw ADO.NET against `usp_CreateOrder` / `usp_GetOrderById` |
-| `legacy/CommerceFlow.Legacy.BLL` | Business logic | Thin orchestration over the DAL |
-| `legacy/CommerceFlow.Legacy.Web` | API | `OrdersController` (`POST`/`GET /api/orders`) |
-| `legacy/CommerceFlow.FakeErp` | — | Stand-in for the real external ERP system |
-| `legacy/CommerceFlow.Legacy.ErpExportJob` | Batch | One-shot, Task-Scheduler-style ERP export job |
-| `src/CommerceFlow.Api` | API (target) | Composition root; `OrdersController` (`GET`/`POST /api/orders`, M2) |
-| `src/Modules/Ordering/CommerceFlow.Modules.Ordering.Domain` | Domain (target) | Zero dependencies — no other CommerceFlow project, no NuGet package. `Order`/`OrderItem` aggregate (M2) |
-| `src/Modules/Ordering/CommerceFlow.Modules.Ordering.Application` | Application (target) | Depends only on `Domain`. `IOrderQueries`/`IOrderWriter` ports + `CreateOrderUseCase` (M2) |
-| `src/Modules/Ordering/CommerceFlow.Modules.Ordering.Infrastructure` | Infrastructure (target) | Depends on `Domain` + `Application`. ADO.NET adapters calling `usp_GetOrderById`/`usp_CreateOrder` directly (M2) |
-| `src/Modules/Inventory/CommerceFlow.Modules.Inventory.Domain` | Domain (target) | Zero dependencies. `Stock` aggregate: `TryReserve` invariant (M3) |
-| `src/Modules/Inventory/CommerceFlow.Modules.Inventory.Application` | Application (target) | Depends only on `Domain`. `IStockReader` port + `ReservationPlanner` (M3) |
-| `src/Modules/Inventory/CommerceFlow.Modules.Inventory.Infrastructure` | Infrastructure (target) | Depends on `Domain` + `Application`. Read-only ADO.NET `StockReader` against `dbo.Products` (M3) |
-| `tests/CommerceFlow.Legacy.CharacterizationTests` | Tests | Testcontainers-backed characterization + concurrency tests (M0) |
-| `tests/CommerceFlow.ArchitectureTests` | Tests | Deterministic `.csproj` reference-graph checks (M1) + IL-based controller/Infrastructure rule (M2) + Inventory reference-graph checks (M3) |
-| `tests/CommerceFlow.Modules.Ordering.Domain.Tests` | Tests | `Order` aggregate invariants, Docker-free (M2) |
-| `tests/CommerceFlow.Modules.Inventory.Domain.Tests` | Tests | `Stock` aggregate invariants, Docker-free (M3) |
-| `tests/CommerceFlow.Api.Tests` | Tests | Correlation ID + exception handling (M1); order read/create endpoints, Testcontainers-backed (M2) |
-| `tests/CommerceFlow.Modules.Inventory.Infrastructure.Tests` | Tests | Shadow-mode verification: `ReservationPlanner` vs. real `usp_CreateOrder`, Testcontainers-backed (M3) |
+| M0 | Legacy system and the tests that describe it | Done |
+| M1 | New API skeleton: logging, correlation IDs, error handling, architecture tests | Done |
+| M2 | Ordering: read and create orders through the new API | Done |
+| M3 | Inventory: stock rules in C#, checked against the stored procedure | Done, not wired into order creation |
+| M4 | Outbox: reliable "order created" messages | **In progress.** Messages are saved; nothing dispatches them yet |
+| M5–M9 | ERP resilience, warehouse routing, search, observability, extracting a service | Planned |
 
-## Prerequisites
+The [roadmap](docs/roadmap.md) records what each milestone delivered and what was left out, and why.
 
-- .NET 8 SDK
-- Docker Desktop (local SQL Server runs in a container — there is no native SQL Server dependency)
+## Run it
 
-## Running SQL Server locally (Docker)
+You need the [.NET SDK](https://dotnet.microsoft.com/download) (8.0 or later, with the .NET 8 runtime)
+and Docker. Commands are PowerShell, run from the repository root.
 
-CommerceFlow does not assume a native SQL Server instance in local dev. PowerShell:
+**1. Start SQL Server.** Pick a strong password: at least 8 characters, mixing upper case, lower case,
+digits and symbols. It is used only for this local container.
 
 ```powershell
-docker run -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=<YOUR_LOCAL_SA_PASSWORD>" -p 14330:1433 --name commerceflow-sql -d mcr.microsoft.com/mssql/server:2022-latest
+$password = "<YOUR_LOCAL_SA_PASSWORD>"
+docker run -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=$password" -p 14330:1433 --name commerceflow-sql -d mcr.microsoft.com/mssql/server:2022-latest
 ```
 
-Port **14330**, not the default 1433 — mapped to the container's internal 1433, chosen to avoid
-colliding with any native SQL Server instance that might already be listening on 1433 on your
-machine. Wait for it to accept connections before continuing:
+Port 14330 avoids a clash with a SQL Server already installed on your machine. Give the container
+about 30 seconds to start.
+
+**2. Create the database and sample data.**
 
 ```powershell
-do {
-    Start-Sleep -Seconds 3
-    $ready = docker exec commerceflow-sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "<YOUR_LOCAL_SA_PASSWORD>" -Q "SELECT 1" 2>$null
-} until ($ready)
-```
-
-## Migration vs. seed/reset — these are different operations
-
-- **`migrate`** applies schema changes (tables, stored procedures). Safe to run repeatedly —
-  already-applied scripts are skipped (tracked in DbUp's own journal table). This is what would
-  run in any real environment, including production.
-- **`reset-data`** is *not* the same thing. It wipes **all** data in `Customers`, `Products`,
-  `Orders`, `OrderItems` and reseeds deterministic development fixtures.
-  **This is destructive and irreversible for whatever data currently exists in those tables.**
-  It refuses to run unless `CommerceFlowEnvironment` is exactly `Development` or `Test` — there is
-  no path to running it against anything else.
-
-```powershell
-$env:COMMERCEFLOW_DB_CONNECTION = "Server=localhost,14330;Database=CommerceFlowDb;User Id=sa;Password=<YOUR_LOCAL_SA_PASSWORD>;TrustServerCertificate=True;"
-cd database/CommerceFlow.Database.Migrations
-dotnet run -- migrate
-
+$env:COMMERCEFLOW_DB_CONNECTION = "Server=localhost,14330;Database=CommerceFlowDb;User Id=sa;Password=$password;TrustServerCertificate=True;"
 $env:CommerceFlowEnvironment = "Development"
-dotnet run -- reset-data   # WARNING: deletes all existing Customers/Products/Orders/OrderItems data
+dotnet run --project database/CommerceFlow.Database.Migrations -- migrate
+dotnet run --project database/CommerceFlow.Database.Migrations -- reset-data
 ```
 
-## Running the Web API and FakeErp
+`migrate` is safe to repeat. `reset-data` **deletes all data** and loads the samples again; it refuses
+to run unless `CommerceFlowEnvironment` is `Development` or `Test`.
 
-Two separate terminals — both are long-running processes.
+**3. Start the new API** in the same terminal.
 
 ```powershell
-# Terminal 1 — FakeErp
+dotnet run --project src/CommerceFlow.Api --launch-profile http
+```
+
+Open <http://localhost:5160/swagger> and send this to `POST /api/orders`:
+
+```json
+{ "customerId": 1, "items": [{ "productId": 1, "quantity": 2 }] }
+```
+
+You get `201 Created` with the new order's ID, and a row appears in `dbo.OutboxMessages`. Then ask for
+5 units of product 5, which has only 1 in stock: you get `400` with the reason, and nothing is saved.
+
+**Clean up** with `docker rm -f commerceflow-sql`. This also deletes the database.
+
+<details>
+<summary><b>Run the legacy system too</b></summary>
+
+Each command needs its own terminal. Set `COMMERCEFLOW_DB_CONNECTION` as in step 2 for the web API and
+the export job.
+
+```powershell
+# Fake ERP
 $env:ASPNETCORE_URLS = "http://localhost:5296"
-cd legacy/CommerceFlow.FakeErp
-dotnet run --no-launch-profile
+dotnet run --project legacy/CommerceFlow.FakeErp --no-launch-profile
 ```
 
 ```powershell
-# Terminal 2 — Web API
-$env:COMMERCEFLOW_DB_CONNECTION = "Server=localhost,14330;Database=CommerceFlowDb;User Id=sa;Password=<YOUR_LOCAL_SA_PASSWORD>;TrustServerCertificate=True;"
+# Legacy web API: http://localhost:5131/swagger
 $env:ASPNETCORE_URLS = "http://localhost:5131"
 $env:ASPNETCORE_ENVIRONMENT = "Development"
-cd legacy/CommerceFlow.Legacy.Web
-dotnet run --no-launch-profile
+dotnet run --project legacy/CommerceFlow.Legacy.Web --no-launch-profile
 ```
 
-### Swagger
-
-http://localhost:5131/swagger/index.html — only served when `ASPNETCORE_ENVIRONMENT=Development`.
-
-## Running ErpExportJob
-
-One-shot, Task-Scheduler-style: polls once for orders with `IsExportedToErp = 0`, processes
-whatever it finds, and exits. **Not** a long-running daemon — safe to run from a third terminal
-without leaving anything behind.
-
 ```powershell
-$env:COMMERCEFLOW_DB_CONNECTION = "Server=localhost,14330;Database=CommerceFlowDb;User Id=sa;Password=<YOUR_LOCAL_SA_PASSWORD>;TrustServerCertificate=True;"
+# Exports pending orders to the fake ERP once, then exits
 $env:COMMERCEFLOW_ERP_URL = "http://localhost:5296"
-cd legacy/CommerceFlow.Legacy.ErpExportJob
-dotnet run
+dotnet run --project legacy/CommerceFlow.Legacy.ErpExportJob
 ```
 
-## Build and test
+</details>
+
+## Run the tests
 
 ```powershell
-dotnet build
+dotnet test CommerceFlow.sln
+```
 
-# No Docker needed:
-cd tests/CommerceFlow.ArchitectureTests; dotnet test; cd ../..
-cd tests/CommerceFlow.Modules.Ordering.Domain.Tests; dotnet test; cd ../..
-cd tests/CommerceFlow.Modules.Inventory.Domain.Tests; dotnet test; cd ../..
+Docker must be running: the integration tests start their own temporary SQL Server containers and do
+not touch your local database. Without Docker, these still run:
+
+```powershell
+dotnet test tests/CommerceFlow.ArchitectureTests
+dotnet test tests/CommerceFlow.Modules.Ordering.Domain.Tests
+dotnet test tests/CommerceFlow.Modules.Inventory.Domain.Tests
 dotnet test tests/CommerceFlow.Api.Tests --filter "FullyQualifiedName!~IntegrationTests"
-
-# Needs Docker running -- Testcontainers spins up its own ephemeral SQL Server
-# container for the test run and disposes it afterward automatically:
-dotnet test tests/CommerceFlow.Api.Tests --filter "FullyQualifiedName~IntegrationTests"
-cd tests/CommerceFlow.Legacy.CharacterizationTests; dotnet test; cd ../..
-cd tests/CommerceFlow.Modules.Inventory.Infrastructure.Tests; dotnet test; cd ../..
 ```
 
-## Local environment variables
+## Find your way around
 
-| Variable | Used by | Purpose | Default if unset |
-|---|---|---|---|
-| `COMMERCEFLOW_DB_CONNECTION` | Migrations, Web, ErpExportJob | SQL Server connection string | A `Trusted_Connection=True` fallback — **not usable** with the Docker setup above; set it explicitly |
-| `CommerceFlowEnvironment` | Migrations (`reset-data` only) | Safety gate; must be `Development` or `Test` | Unset → `reset-data` refuses to run |
-| `COMMERCEFLOW_ERP_URL` | ErpExportJob | Where to find FakeErp | `http://localhost:5296` |
-| `ASPNETCORE_ENVIRONMENT` | Web, FakeErp | Enables Swagger on Web when `Development` | Unset unless you set it |
+| Folder | Contents |
+|---|---|
+| [`legacy/`](legacy) | The old system: web API, business and data layers, ERP export job, fake ERP |
+| [`src/`](src) | The new system: API, Ordering module, Inventory module |
+| [`database/`](database) | Schema, stored procedures and sample data, shared by both |
+| [`tests/`](tests) | Tests for both systems |
+| [`docs/`](docs) | Decisions and background |
 
-## Example connection string
+Good places to start reading:
 
-The new `CommerceFlow.Api` also reads `COMMERCEFLOW_DB_CONNECTION` through its configuration.
-Set it before calling `GET /api/orders/{id}` (integer legacy order ID). The endpoint returns
-`OrderDetailsDto` JSON (`orderId`, `status`, `totalAmount`, `items`) or HTTP 404 when absent.
-Its read path calls `dbo.usp_GetOrderById` directly, without legacy project dependencies or
-mapping into the write-side domain aggregate. No database configuration is needed for Swagger.
+- [`OrderWriter.cs`](src/Modules/Ordering/CommerceFlow.Modules.Ordering.Infrastructure/OrderWriter.cs): order and outbox message in one transaction
+- [`OrderWriteIntegrationTests.cs`](tests/CommerceFlow.Api.Tests/OrderWriteIntegrationTests.cs): what happens when the outbox insert fails
+- [`ReservationPlannerShadowTests.cs`](tests/CommerceFlow.Modules.Inventory.Infrastructure.Tests/ReservationPlannerShadowTests.cs): new logic checked against the old
+- [Legacy technical debt](docs/legacy-technical-debt.md): what is wrong with the old system, on purpose
+- [Acceptance criteria](docs/acceptance-criteria.md): the legacy behavior and how each part is verified
 
-`POST /api/orders` (`{ customerId, items: [{ productId, quantity }] }` -- no price field exists
-on the request) calls `dbo.usp_CreateOrder` the same way: a direct ADO.NET call from
-`CommerceFlow.Modules.Ordering.Infrastructure`, no legacy project reference. Pricing, stock
-reservation, canonical lock ordering, and the transaction all still live in that stored
-procedure, unchanged. The five business errors it throws (customer/product not found,
-insufficient stock, empty order, invalid quantity) come back as `400` Problem Details with the
-procedure's own message; anything else is an unexpected `500` through the shared exception
-handler. Success returns `201` with `Location: /api/orders/{id}` and `{ orderId }`.
+## License
 
-```text
-Server=localhost,14330;Database=CommerceFlowDb;User Id=sa;Password=<YOUR_LOCAL_SA_PASSWORD>;TrustServerCertificate=True;
-```
-
-Never a real password in source, commits, or this file — always the placeholder above.
-
-## Safe shutdown
-
-```powershell
-# Ctrl+C in the Web API and FakeErp terminals
-docker stop commerceflow-sql
-docker rm commerceflow-sql   # optional — only if you want the container gone entirely, not just stopped
-```
-
-## Further reading
-
-- [`docs/roadmap.md`](docs/roadmap.md) — M0–M9 milestones
-- [`docs/acceptance-criteria.md`](docs/acceptance-criteria.md) — AC1–AC11, frozen text and verification status
-- [`docs/legacy-technical-debt.md`](docs/legacy-technical-debt.md) — what's intentionally rough, and why
-- [`docs/architecture/m0-legacy-flow.md`](docs/architecture/m0-legacy-flow.md) — request/data flow diagrams for the current M0 baseline
+[MIT](LICENSE). Use it, change it, learn from it.

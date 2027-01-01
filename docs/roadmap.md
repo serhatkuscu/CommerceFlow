@@ -18,7 +18,7 @@ Shipment). Each milestone below is an epic worked through as a backlog, not a ca
 | M1 | Target skeleton | Prove Clean Architecture boundaries with code and enforced tests, not just words | `Domain`/`Application`/`Infrastructure`/`Api` projects, architecture tests, Serilog structured logging, correlation ID, central exception handling | ✅ |
 | M2 | Extract Ordering | Real strangler-fig extraction, not a rewrite | Order aggregate + state machine, CQRS/MediatR, legacy route strangled behind the new implementation | ✅ |
 | M3 | Extract Inventory/Stock | A genuine cross-module consistency boundary | Stock aggregate, reservation invariant; stock reservation stays synchronous at checkout, the outbox publishes the *result* after, never initiates it | ✅ |
-| M4 | Outbox + Hangfire | At-least-once delivery proven, not assumed | End-to-end outbox dispatch, idempotent consumers, a dispatcher-kill resilience test | ⬜ |
+| M4 | Outbox + Hangfire | At-least-once delivery proven, not assumed | End-to-end outbox dispatch, idempotent consumers, a dispatcher-kill resilience test | 🚧 |
 | M5 | ERP integration + resilience | The reliability story a real ERP boundary actually needs | Anti-corruption layer, a deliberately flaky FakeErp, Polly retry/circuit breaker, reconciliation job | ⬜ |
 | M6 | Fulfillment/Warehouse | Workflow complexity beyond a single aggregate | Routing, partial shipments | ⬜ |
 | M7 | Search | Eventual consistency, made visible instead of assumed | Elasticsearch read model fed by the same event stream | ⬜ |
@@ -196,3 +196,13 @@ equivalence — not a production cutover:
 The legacy M0 projects remain untouched. The real cross-module write path — the actual subject of
 "a genuine cross-module consistency boundary" — remains open and is explicitly not claimed as
 solved by this milestone.
+
+## M4 — in progress
+
+**Done: the write side.** `OrderWriter` runs `usp_CreateOrder` and inserts an `OrderCreated` row into
+`dbo.OutboxMessages` in one transaction. `CreateOrder_OutboxInsertFails_RollsBackOrderAndStock`
+rejects only the outbox row and checks that the order and the stock change are rolled back.
+
+**Not done yet:** the Hangfire dispatcher, an idempotent consumer, and the test that kills the
+dispatcher midway. Until then, messages are stored but never delivered. Orders created through the
+legacy API do not write outbox messages.
