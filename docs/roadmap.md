@@ -203,6 +203,15 @@ solved by this milestone.
 `dbo.OutboxMessages` in one transaction. `CreateOrder_OutboxInsertFails_RollsBackOrderAndStock`
 rejects only the outbox row and checks that the order and the stock change are rolled back.
 
-**Not done yet:** the Hangfire dispatcher, an idempotent consumer, and the test that kills the
-dispatcher midway. Until then, messages are stored but never delivered. Orders created through the
-legacy API do not write outbox messages.
+**Done: the dispatcher.** `CommerceFlow.Worker` is a separate process that runs `OutboxDispatcher`
+every minute through Hangfire, oldest message first, up to 100 per run. Each message has its own
+transaction and row lock, so two dispatchers never handle the same message at the same time. A failed
+message does not block the others; after 5 failures it is left in the table with `LastError` for
+someone to look at. Hangfire stays in the worker: the Ordering module does not reference it, and an
+architecture test checks that.
+
+**Not done yet:** an idempotent consumer, and the test that kills the dispatcher midway. Until then
+the worker's handler only logs each message. Delivery is at-least-once: a crash after the handler
+finishes but before the message is marked means it is delivered again. Retries have no increasing
+delay, so a message that keeps failing is given up on after about 5 minutes. Orders created through
+the legacy API do not write outbox messages.

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Same ID as CommerceFlow.Api on purpose: both use the same local database connection. -->
+    <UserSecretsId>commerceflow-api</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Hangfire.NetCore" Version="1.8.25" />
+    <PackageReference Include="Hangfire.SqlServer" Version="1.8.25" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+    <!-- Hangfire asks for an old version with a known vulnerability. -->
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="Serilog.Extensions.Hosting" Version="10.0.0" />
+    <PackageReference Include="Serilog.Settings.Configuration" Version="10.0.1" />
+    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Modules\Ordering\CommerceFlow.Modules.Ordering.Application\CommerceFlow.Modules.Ordering.Application.csproj" />
+    <ProjectReference Include="..\Modules\Ordering\CommerceFlow.Modules.Ordering.Infrastructure\CommerceFlow.Modules.Ordering.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

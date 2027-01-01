@@ -57,13 +57,14 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CommerceFlow.Modules.Invent
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CommerceFlow.Modules.Inventory.Infrastructure.Tests", "tests\CommerceFlow.Modules.Inventory.Infrastructure.Tests\CommerceFlow.Modules.Inventory.Infrastructure.Tests.csproj", "{4638D33D-A5B9-4CB7-8552-6C37B3E7FC24}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CommerceFlow.Worker", "src\CommerceFlow.Worker\CommerceFlow.Worker.csproj", "{19FF9A8F-0A89-4088-8653-8FF7DA95442E}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CommerceFlow.Worker.Tests", "tests\CommerceFlow.Worker.Tests\CommerceFlow.Worker.Tests.csproj", "{D77379FE-4223-4EBB-9819-4C33C941DFAA}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
 		Release|Any CPU = Release|Any CPU
-	EndGlobalSection
-	GlobalSection(SolutionProperties) = preSolution
-		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
 		{EE105714-7316-417A-971F-73D4DFD7A01F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
@@ -146,6 +147,17 @@ Global
 		{4638D33D-A5B9-4CB7-8552-6C37B3E7FC24}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{4638D33D-A5B9-4CB7-8552-6C37B3E7FC24}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{4638D33D-A5B9-4CB7-8552-6C37B3E7FC24}.Release|Any CPU.Build.0 = Release|Any CPU
+		{19FF9A8F-0A89-4088-8653-8FF7DA95442E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{19FF9A8F-0A89-4088-8653-8FF7DA95442E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{19FF9A8F-0A89-4088-8653-8FF7DA95442E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{19FF9A8F-0A89-4088-8653-8FF7DA95442E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D77379FE-4223-4EBB-9819-4C33C941DFAA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D77379FE-4223-4EBB-9819-4C33C941DFAA}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D77379FE-4223-4EBB-9819-4C33C941DFAA}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D77379FE-4223-4EBB-9819-4C33C941DFAA}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{EE105714-7316-417A-971F-73D4DFD7A01F} = {02492F2C-F730-4738-9524-052CBD56D7C8}
@@ -171,5 +183,7 @@ Global
 		{DF37178A-C437-43FA-B57E-48544AD53FC3} = {396FC691-8C21-466D-8293-D9A1C378CE4F}
 		{46FE32BB-5412-491B-829A-003F59B4E6E5} = {396FC691-8C21-466D-8293-D9A1C378CE4F}
 		{4638D33D-A5B9-4CB7-8552-6C37B3E7FC24} = {A28FAB1D-36D2-4399-852F-A875ED6705BF}
+		{19FF9A8F-0A89-4088-8653-8FF7DA95442E} = {8068FFB9-05B1-438D-B6B4-68927ACEFA8F}
+		{D77379FE-4223-4EBB-9819-4C33C941DFAA} = {A28FAB1D-36D2-4399-852F-A875ED6705BF}
 	EndGlobalSection
 EndGlobal

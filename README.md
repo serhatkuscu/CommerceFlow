@@ -22,7 +22,7 @@ It is a learning project: the legacy flaws are planted on purpose, and the ERP i
   stored procedure in tests. It is not connected to order creation yet.
 - **Never lose the "order created" message.** The order and its outbox message are saved in one
   transaction. A test makes the message insert fail and checks that the order and stock change are
-  rolled back too.
+  rolled back too. A separate worker then picks the messages up, and keeps a failed one for a retry.
 - **Enforce the architecture with tests.** A forbidden dependency between layers fails the build's
   test run.
 
@@ -36,7 +36,9 @@ flowchart LR
         Api["CommerceFlow.Api"]
         Ordering["Ordering module"]
         Inventory["Inventory module<br/>(verified in tests, not wired in)"]
+        Worker["CommerceFlow.Worker<br/>(Hangfire, every minute)"]
         Api --> Ordering
+        Worker --> Ordering
     end
 
     subgraph Old["Legacy: legacy/"]
@@ -57,6 +59,7 @@ flowchart LR
     Client --> Web
     Ordering -->|same transaction| Proc
     Ordering -->|same transaction| Outbox
+    Ordering -.->|dispatches pending messages| Outbox
     Layers --> Proc
     Job --> Tables
     Job --> Erp["FakeErp"]
@@ -74,7 +77,7 @@ Each module is split into `Domain`, `Application` and `Infrastructure`. `Domain`
 | M1 | New API skeleton: logging, correlation IDs, error handling, architecture tests | Done |
 | M2 | Ordering: read and create orders through the new API | Done |
 | M3 | Inventory: stock rules in C#, checked against the stored procedure | Done, not wired into order creation |
-| M4 | Outbox: reliable "order created" messages | **In progress.** Messages are saved; nothing dispatches them yet |
+| M4 | Outbox: reliable "order created" messages | **In progress.** Messages are saved and dispatched; the receiver is a placeholder that only logs them |
 | M5–M9 | ERP resilience, warehouse routing, search, observability, extracting a service | Planned |
 
 The [roadmap](docs/roadmap.md) records what each milestone delivered and what was left out, and why.
@@ -121,6 +124,14 @@ Open <http://localhost:5160/swagger> and send this to `POST /api/orders`:
 
 You get `201 Created` with the new order's ID, and a row appears in `dbo.OutboxMessages`. Then ask for
 5 units of product 5, which has only 1 in stock: you get `400` with the reason, and nothing is saved.
+
+**4. Start the worker** in a second terminal, with `COMMERCEFLOW_DB_CONNECTION` set as in step 2.
+
+```powershell
+dotnet run --project src/CommerceFlow.Worker
+```
+
+Within about a minute it logs the message and fills in its `ProcessedAtUtc`.
 
 **Clean up** with `docker rm -f commerceflow-sql`. This also deletes the database.
 
@@ -172,7 +183,7 @@ dotnet test tests/CommerceFlow.Api.Tests --filter "FullyQualifiedName!~Integrati
 | Folder | Contents |
 |---|---|
 | [`legacy/`](legacy) | The old system: web API, business and data layers, ERP export job, fake ERP |
-| [`src/`](src) | The new system: API, Ordering module, Inventory module |
+| [`src/`](src) | The new system: API, background worker, Ordering module, Inventory module |
 | [`database/`](database) | Schema, stored procedures and sample data, shared by both |
 | [`tests/`](tests) | Tests for both systems |
 | [`docs/`](docs) | Decisions and background |
@@ -180,6 +191,7 @@ dotnet test tests/CommerceFlow.Api.Tests --filter "FullyQualifiedName!~Integrati
 Good places to start reading:
 
 - [`OrderWriter.cs`](src/Modules/Ordering/CommerceFlow.Modules.Ordering.Infrastructure/OrderWriter.cs): order and outbox message in one transaction
+- [`OutboxDispatcher.cs`](src/Modules/Ordering/CommerceFlow.Modules.Ordering.Infrastructure/OutboxDispatcher.cs): delivering those messages, one lock and one transaction each
 - [`OrderWriteIntegrationTests.cs`](tests/CommerceFlow.Api.Tests/OrderWriteIntegrationTests.cs): what happens when the outbox insert fails
 - [`ReservationPlannerShadowTests.cs`](tests/CommerceFlow.Modules.Inventory.Infrastructure.Tests/ReservationPlannerShadowTests.cs): new logic checked against the old
 - [Legacy technical debt](docs/legacy-technical-debt.md): what is wrong with the old system, on purpose

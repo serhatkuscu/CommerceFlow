@@ -101,6 +101,26 @@ public class ProjectReferenceGraphTests
             references.OrderBy(r => r));
     }
 
+    [Fact]
+    public void Worker_ReferencesOnlyOrderingApplicationAndInfrastructure()
+    {
+        var references = GetProjectReferences("src/CommerceFlow.Worker/CommerceFlow.Worker.csproj");
+
+        Assert.Equal(
+            new[] { "CommerceFlow.Modules.Ordering.Application", "CommerceFlow.Modules.Ordering.Infrastructure" }.OrderBy(r => r),
+            references.OrderBy(r => r));
+    }
+
+    // Scheduling belongs to the worker. The module must stay usable without Hangfire.
+    [Fact]
+    public void Ordering_Infrastructure_DoesNotUseHangfire()
+    {
+        var packages = GetPackageReferences(
+            "src/Modules/Ordering/CommerceFlow.Modules.Ordering.Infrastructure/CommerceFlow.Modules.Ordering.Infrastructure.csproj");
+
+        Assert.DoesNotContain(packages, p => p.StartsWith("Hangfire", StringComparison.OrdinalIgnoreCase));
+    }
+
     private static IReadOnlyList<string> GetProjectReferences(string relativeCsprojPath)
     {
         var document = XDocument.Load(Path.Combine(RepoRoot, relativeCsprojPath));
