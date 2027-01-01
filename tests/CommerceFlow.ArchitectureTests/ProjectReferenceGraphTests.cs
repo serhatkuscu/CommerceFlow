@@ -105,7 +105,8 @@ public class ProjectReferenceGraphTests
     {
         var document = XDocument.Load(Path.Combine(RepoRoot, relativeCsprojPath));
         return document.Descendants("ProjectReference")
-            .Select(e => Path.GetFileNameWithoutExtension(e.Attribute("Include")!.Value))
+            // MSBuild accepts "\" everywhere, but on Linux Path only treats "/" as a separator.
+            .Select(e => Path.GetFileNameWithoutExtension(e.Attribute("Include")!.Value.Replace('\\', '/')))
             .ToList();
     }
 
