@@ -80,6 +80,14 @@ internal static class WriteTestDb
         connection.Open();
         return (string)command.ExecuteScalar()!;
     }
+
+    public static void Execute(string connectionString, string sql)
+    {
+        using var connection = new SqlConnection(connectionString);
+        using var command = new SqlCommand(sql, connection);
+        connection.Open();
+        command.ExecuteNonQuery();
+    }
 }
 
 public class OrderWriteIntegrationTests : IClassFixture<OrderWriteDatabase>, IDisposable
@@ -223,6 +231,36 @@ public class OrderWriteIntegrationTests : IClassFixture<OrderWriteDatabase>, IDi
 
         // M4 slice 1's actual point: the business-error rollback covers the ambient transaction
         // OrderWriter opened, not just usp_CreateOrder's own inner one -- no outbox row either.
+        Assert.Equal(0, WriteTestDb.GetOutboxMessageCount(database.ConnectionString));
+    }
+
+    [Fact]
+    public async Task CreateOrder_OutboxInsertFails_RollsBackOrderAndStock()
+    {
+        var stockBefore = WriteTestDb.GetStockQuantity(database.ConnectionString, 1);
+
+        // Fails only the outbox insert, after usp_CreateOrder has already succeeded. Error 547 is
+        // outside 51000-51004, so OrderWriter's catch never runs: disposal must do the rollback.
+        WriteTestDb.Execute(database.ConnectionString,
+            "ALTER TABLE dbo.OutboxMessages ADD CONSTRAINT CK_Test_RejectAll CHECK (1 = 0)");
+        try
+        {
+            var response = await client.PostAsJsonAsync("/api/orders", new
+            {
+                customerId = 1,
+                items = new[] { new { productId = 1, quantity = 2 } }
+            });
+
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        }
+        finally
+        {
+            WriteTestDb.Execute(database.ConnectionString,
+                "ALTER TABLE dbo.OutboxMessages DROP CONSTRAINT CK_Test_RejectAll");
+        }
+
+        Assert.Equal(0, WriteTestDb.GetOrderCount(database.ConnectionString));
+        Assert.Equal(stockBefore, WriteTestDb.GetStockQuantity(database.ConnectionString, 1));
         Assert.Equal(0, WriteTestDb.GetOutboxMessageCount(database.ConnectionString));
     }
 
